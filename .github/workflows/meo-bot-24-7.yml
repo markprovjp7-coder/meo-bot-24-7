@@ -36,6 +36,7 @@ jobs:
           ADMIN_CHAT_ID: '9235249219'
           ADMIN_USER_ID: '9235249219'
           AUTO_BAN_TAMPER: '0'
+          AUTO_APPROVE: '1'
         run: |
           set -u
           git config user.name "MEO Bot Auto-Sync"
