@@ -97,6 +97,13 @@ máy cố định `MEO-...`, nên mỗi máy chỉ cần duyệt một lần.
   nhắn; bật lại bằng `/auto on`. Khi bật lại, toàn bộ máy `pending` được duyệt.
 - `/approveall` duyệt ngay tất cả máy đang chờ.
 
+### Danh sách thiết bị
+
+`/devices` hoặc `/pending` gửi danh sách **có số thứ tự**, trạng thái, tên máy,
+mã máy, model, iOS và thời gian đăng ký. Mỗi máy có nút **📋 Copy ID #n** để
+copy nhanh mã máy. Danh sách chia trang 8 máy, có nút Trang trước / Trang sau.
+Có thể lọc: `/devices approved`, `/devices pending`, `/devices banned`.
+
 ## Lưu ý bảo mật
 
 Không có hệ thống “không thể crack” tuyệt đối. Lớp này gồm phê duyệt server,
