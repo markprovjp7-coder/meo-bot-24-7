@@ -84,9 +84,18 @@ tiết kiệm, không cam kết SLA như VPS/Render.
 ## Lệnh admin
 
 `/start` `/pending` `/devices` `/status` `/unlock` `/delete` `/restore`
+`/auto on` `/auto off` `/approveall`
 
 Hoặc bấm trực tiếp hai nút dưới thông báo thiết bị. Trạng thái được lưu theo mã
 máy cố định `MEO-...`, nên mỗi máy chỉ cần duyệt một lần.
+
+### Tự động duyệt
+
+- Mặc định `AUTO_APPROVE=1`: thiết bị mới được server duyệt `approved` ngay,
+  bot vẫn gửi thông báo (kèm nút ⛔ Block và nút ⚡ bật/tắt tự động duyệt).
+- Admin có thể tắt bằng `/auto off` hoặc bấm nút **⚡ Tự động duyệt** dưới tin
+  nhắn; bật lại bằng `/auto on`. Khi bật lại, toàn bộ máy `pending` được duyệt.
+- `/approveall` duyệt ngay tất cả máy đang chờ.
 
 ## Lưu ý bảo mật
 
