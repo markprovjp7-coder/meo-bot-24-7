@@ -17,6 +17,9 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import base64
+import hashlib
+import hmac
 import threading
 import time
 import urllib.error
@@ -50,10 +53,12 @@ DATA_DIR = Path(os.environ.get('DATA_DIR', 'data'))
 if not DATA_DIR.is_absolute():
     DATA_DIR = (ROOT / DATA_DIR).resolve()
 AUTO_BAN_TAMPER = os.environ.get('AUTO_BAN_TAMPER', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+STATE_KEY = os.environ.get('STATE_KEY', '').encode('utf-8')
 TELEGRAM_API = f'https://api.telegram.org/bot{BOT_TOKEN}'
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 STATE_FILE = DATA_DIR / 'state.json'
+STATE_ENC_FILE = DATA_DIR / 'state.enc'
 STATE_LOCK = threading.RLock()
 STATE = {
     'telegram_offset': 0,
@@ -77,6 +82,29 @@ def now_iso() -> str:
 
 def load_state() -> None:
     global STATE
+    if STATE_KEY and STATE_ENC_FILE.exists():
+        try:
+            raw = base64.b64decode(STATE_ENC_FILE.read_bytes())
+            nonce, tag, ct = raw[:16], raw[16:48], raw[48:]
+            enc_key = hashlib.sha256(STATE_KEY + b'|enc').digest()
+            mac_key = hashlib.sha256(STATE_KEY + b'|mac').digest()
+            if not hmac.compare_digest(tag, hmac.new(mac_key, nonce + ct, hashlib.sha256).digest()):
+                raise ValueError('bad state MAC')
+            pt = bytearray(len(ct))
+            counter = 0
+            for off in range(0, len(ct), 32):
+                block = hashlib.sha256(enc_key + nonce + counter.to_bytes(8, 'big')).digest()
+                for j in range(min(32, len(ct) - off)):
+                    pt[off + j] = ct[off + j] ^ block[j]
+                counter += 1
+            data = json.loads(bytes(pt).decode('utf-8'))
+            if isinstance(data, dict):
+                STATE.update(data)
+                STATE.setdefault('devices', {})
+                STATE.setdefault('events', [])
+            return
+        except Exception as exc:
+            print('[state] encrypted load failed:', repr(exc), flush=True)
     if not STATE_FILE.exists():
         return
     try:
@@ -94,9 +122,26 @@ def load_state() -> None:
 
 def save_state() -> None:
     with STATE_LOCK:
-        tmp = STATE_FILE.with_suffix('.tmp')
-        tmp.write_text(json.dumps(STATE, ensure_ascii=False, indent=2), encoding='utf-8')
-        os.replace(tmp, STATE_FILE)
+        raw = json.dumps(STATE, ensure_ascii=False, indent=2).encode('utf-8')
+        if STATE_KEY:
+            enc_key = hashlib.sha256(STATE_KEY + b'|enc').digest()
+            mac_key = hashlib.sha256(STATE_KEY + b'|mac').digest()
+            nonce = os.urandom(16)
+            ct = bytearray(len(raw))
+            counter = 0
+            for off in range(0, len(raw), 32):
+                block = hashlib.sha256(enc_key + nonce + counter.to_bytes(8, 'big')).digest()
+                for j in range(min(32, len(raw) - off)):
+                    ct[off + j] = raw[off + j] ^ block[j]
+                counter += 1
+            tag = hmac.new(mac_key, nonce + bytes(ct), hashlib.sha256).digest()
+            tmp = STATE_ENC_FILE.with_suffix('.tmp')
+            tmp.write_bytes(base64.b64encode(nonce + tag + bytes(ct)))
+            os.replace(tmp, STATE_ENC_FILE)
+        else:
+            tmp = STATE_FILE.with_suffix('.tmp')
+            tmp.write_text(json.dumps(STATE, ensure_ascii=False, indent=2), encoding='utf-8')
+            os.replace(tmp, STATE_FILE)
 
 
 def add_event(text: str) -> None:
