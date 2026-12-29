@@ -1,0 +1,102 @@
+name: MEO Bot 24-7 (GitHub runner + HTTPS tunnel)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '*/30 * * * *'
+
+concurrency:
+  group: meo-bot-24-7-singleton
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  run-bot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Checkout server + encrypted state
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run MEO bot server with dynamic HTTPS tunnel
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          STATE_KEY: ${{ secrets.STATE_KEY }}
+          ADMIN_USERNAME: tony2027usa
+          ADMIN_CHAT_ID: '9235249219'
+          ADMIN_USER_ID: '9235249219'
+          AUTO_BAN_TAMPER: '0'
+        run: |
+          set -u
+          git config user.name "MEO Bot Auto-Sync"
+          git config user.email "meo-bot@users.noreply.github.com"
+
+          curl -L --fail --silent --show-error -o cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x cloudflared
+          python server.py > server.log 2>&1 &
+          SERVER_PID=$!
+          ./cloudflared tunnel --url http://127.0.0.1:8787 --no-autoupdate > cloudflared.log 2>&1 &
+          CF_PID=$!
+
+          API_URL=""
+          for i in $(seq 1 30); do
+            API_URL=$(grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' cloudflared.log | head -1 || true)
+            if [ -n "$API_URL" ]; then break; fi
+            sleep 2
+          done
+          if [ -z "$API_URL" ]; then
+            echo "Không lấy được URL tunnel"
+            cat cloudflared.log || true
+            kill "$SERVER_PID" "$CF_PID" 2>/dev/null || true
+            exit 1
+          fi
+          echo "$API_URL" > api-url.txt
+          git add api-url.txt
+          git diff --staged --quiet || git commit -m "Update MEO API endpoint [skip ci]"
+          git pull --rebase --autostash origin main || true
+          git push origin main || true
+          echo "API_URL=$API_URL"
+
+          # Small sleep so the tunnel/DNS is warm before the first API request.
+          sleep 5
+          START_TS=$(date +%s)
+          while kill -0 "$SERVER_PID" 2>/dev/null; do
+            sleep 20
+            if [ -f data/state.enc ]; then git add -f data/state.enc; fi
+            git add api-url.txt
+            if ! git diff --staged --quiet; then
+              git commit -m "Sync MEO state and endpoint [skip ci]" || true
+              git pull --rebase --autostash origin main || true
+              git push origin main || true
+            fi
+            NOW_TS=$(date +%s)
+            if [ $((NOW_TS - START_TS)) -ge 19800 ]; then
+              echo "MEO cycle complete; handing over to the next queued run"
+              kill -TERM "$SERVER_PID" "$CF_PID" 2>/dev/null || true
+              wait "$SERVER_PID" 2>/dev/null || true
+              break
+            fi
+          done
+
+      - name: Final state sync
+        if: always()
+        run: |
+          git config user.name "MEO Bot Auto-Sync"
+          git config user.email "meo-bot@users.noreply.github.com"
+          if [ -f data/state.enc ]; then git add -f data/state.enc; fi
+          if [ -f api-url.txt ]; then git add api-url.txt; fi
+          if ! git diff --staged --quiet; then
+            git commit -m "Final MEO state sync [skip ci]" || true
+            git pull --rebase --autostash origin main || true
+            git push origin main || true
+          fi
