@@ -53,6 +53,7 @@ DATA_DIR = Path(os.environ.get('DATA_DIR', 'data'))
 if not DATA_DIR.is_absolute():
     DATA_DIR = (ROOT / DATA_DIR).resolve()
 AUTO_BAN_TAMPER = os.environ.get('AUTO_BAN_TAMPER', '0').strip().lower() in ('1', 'true', 'yes', 'on')
+AUTO_APPROVE_DEFAULT = os.environ.get('AUTO_APPROVE', '1').strip().lower() in ('1', 'true', 'yes', 'on')
 STATE_KEY = os.environ.get('STATE_KEY', '').encode('utf-8')
 TELEGRAM_API = f'https://api.telegram.org/bot{BOT_TOKEN}'
 
@@ -66,6 +67,7 @@ STATE = {
     'admin_user_id': None,
     'devices': {},
     'events': [],
+    'auto_approve': AUTO_APPROVE_DEFAULT,
 }
 if os.environ.get('ADMIN_CHAT_ID'):
     try:
@@ -163,12 +165,18 @@ def telegram_call(method: str, fields: dict | None = None, timeout: float = 35) 
         return {'ok': False, 'description': repr(exc)}
 
 
-def admin_keyboard(device_id: str, include_unlock: bool = True) -> dict:
+def admin_keyboard(device_id: str | None = None, include_unlock: bool = True) -> dict:
+    rows = []
     row = []
-    if include_unlock:
-        row.append({'text': '🔓 Unlock', 'callback_data': 'meo:unlock:' + device_id})
-    row.append({'text': '⛔ Block', 'callback_data': 'meo:block:' + device_id})
-    return {'inline_keyboard': [row]}
+    if device_id:
+        if include_unlock:
+            row.append({'text': '🔓 Unlock', 'callback_data': 'meo:unlock:' + device_id})
+        row.append({'text': '⛔ Block', 'callback_data': 'meo:block:' + device_id})
+    if row:
+        rows.append(row)
+    rows.append([{'text': '⚡ Tự động duyệt: ' + ('BẬT' if STATE.get('auto_approve') else 'TẮT'),
+                  'callback_data': 'meo:auto:toggle'}])
+    return {'inline_keyboard': rows}
 
 
 def send_admin(text: str, reply_markup: dict | None = None) -> None:
@@ -221,6 +229,8 @@ HELP_TEXT = """MEO V8.5 • BOT EDITION — hướng dẫn admin
 /unlock <mã máy> — cho phép dùng menu
 /delete <mã máy> — khóa máy, gỡ patch khỏi phiên chơi
 /restore <mã máy> — đưa máy về trạng thái chờ duyệt
+/auto on|off — bật/tắt tự động duyệt thiết bị mới
+/approveall — duyệt toàn bộ máy đang chờ
 
 Có thể thay <mã máy> bằng tên thiết bị chính xác nếu tên không trùng.
 Mã máy cố định dạng MEO-XXXXXXXXXX, ví dụ MEO-7F3A9C12E4.
@@ -240,15 +250,40 @@ def set_status(d: dict, status: str, note: str = '') -> None:
     d['note'] = note
 
 
+def auto_approve_pending(actor: str = 'auto-approve') -> int:
+    n = 0
+    for d in STATE['devices'].values():
+        if d.get('status') == 'pending':
+            set_status(d, 'approved', actor)
+            n += 1
+    return n
+
+
 def handle_admin_command(text: str) -> str:
     parts = text.strip().split(None, 1)
     cmd = parts[0].split('@', 1)[0].lower().lstrip('/')
     arg = parts[1].strip() if len(parts) > 1 else ''
     if cmd in ('start', 'help'):
-        return HELP_TEXT
+        return HELP_TEXT + '\n\n⚡ Tự động duyệt hiện tại: ' + ('BẬT' if STATE.get('auto_approve') else 'TẮT')
+    if cmd == 'auto':
+        a = arg.lower()
+        if a in ('on', 'bat', 'bật', '1', 'true'):
+            STATE['auto_approve'] = True
+            n = auto_approve_pending('auto-approve')
+            save_state()
+            return f'⚡ ĐÃ BẬT TỰ ĐỘNG DUYỆT. Đã duyệt {n} máy đang chờ. Thiết bị mới sẽ tự approved.'
+        if a in ('off', 'tat', 'tắt', '0', 'false'):
+            STATE['auto_approve'] = False
+            save_state()
+            return '⚡ ĐÃ TẮT TỰ ĐỘNG DUYỆT. Thiết bị mới sẽ chờ admin bấm Unlock.'
+        return '⚡ Tự động duyệt hiện tại: ' + ('BẬT' if STATE.get('auto_approve') else 'TẮT') + '\nDùng: /auto on  hoặc  /auto off'
+    if cmd == 'approveall':
+        n = auto_approve_pending('approveall')
+        save_state()
+        return f'Đã duyệt {n} thiết bị đang chờ.'
     if cmd == 'pending':
         ds = sorted([d for d in STATE['devices'].values() if d.get('status') == 'pending'], key=lambda x: x.get('created_at', ''))
-        return 'Máy chờ duyệt:\n' + ('\n'.join(format_device(d) for d in ds[:80]) if ds else '(none)')
+        return '⚡ Tự động duyệt: ' + ('BẬT' if STATE.get('auto_approve') else 'TẮT') + '\nMáy chờ duyệt:\n' + ('\n'.join(format_device(d) for d in ds[:80]) if ds else '(none)')
     if cmd == 'devices':
         ds = sorted(STATE['devices'].values(), key=lambda x: x.get('created_at', ''))
         return 'Thiết bị:\n' + ('\n'.join(format_device(d) for d in ds[:80]) if ds else '(none)')
@@ -290,7 +325,27 @@ def handle_callback_query(cb: dict) -> None:
     if not is_admin:
         telegram_call('answerCallbackQuery', {'callback_query_id': cbid, 'text': 'Bạn không phải quản trị viên.', 'show_alert': 'true'})
         return
-    parts = str(cb.get('data') or '').split(':')
+    data = str(cb.get('data') or '')
+    if data == 'meo:auto:toggle':
+        with STATE_LOCK:
+            STATE['auto_approve'] = not bool(STATE.get('auto_approve'))
+            on = bool(STATE['auto_approve'])
+            n = auto_approve_pending('auto-approve') if on else 0
+            save_state()
+        msg = ('⚡ ĐÃ BẬT TỰ ĐỘNG DUYỆT' + (f' — đã duyệt {n} máy đang chờ.' if n else '.')) if on else '⚡ ĐÃ TẮT TỰ ĐỘNG DUYỆT.'
+        telegram_call('answerCallbackQuery', {'callback_query_id': cbid, 'text': msg[:200]})
+        msgobj = cb.get('message') or {}
+        chat_id = (msgobj.get('chat') or {}).get('id')
+        message_id = msgobj.get('message_id')
+        if chat_id is not None and message_id is not None:
+            old = str(msgobj.get('text') or '')
+            telegram_call('editMessageText', {
+                'chat_id': chat_id, 'message_id': message_id,
+                'text': (old + '\n\n' + msg)[:4000], 'disable_web_page_preview': 'true',
+                'reply_markup': json.dumps(admin_keyboard(None), ensure_ascii=False),
+            })
+        return
+    parts = data.split(':')
     if len(parts) != 3 or parts[0] != 'meo' or parts[1] not in ('unlock', 'block') or not parts[2].startswith('MEO-'):
         telegram_call('answerCallbackQuery', {'callback_query_id': cbid, 'text': 'Nút không hợp lệ.', 'show_alert': 'true'})
         return
@@ -456,10 +511,12 @@ class Handler(BaseHTTPRequestHandler):
         if not did.startswith('MEO-') or not (4 <= len(did) <= 32):
             self.send_json(400, {'ok': False, 'message': 'invalid device_id'})
             return
+        auto_approved_existing = False
         with STATE_LOCK:
             devices = STATE['devices']
             d = devices.get(did)
             new = d is None
+            auto = bool(STATE.get('auto_approve'))
             if new:
                 d = {
                     'device_id': did,
@@ -468,12 +525,13 @@ class Handler(BaseHTTPRequestHandler):
                     'model': str(p.get('model') or '?')[:80],
                     'build': str(p.get('build') or '?')[:64],
                     'token': secrets.token_urlsafe(24),
-                    'status': 'pending',
+                    'status': 'approved' if auto else 'pending',
                     'created_at': now_iso(),
+                    'status_changed_at': now_iso(),
                     'last_seen': now_iso(),
                     'flagged': False,
                     'tamper_count': 0,
-                    'note': 'new device',
+                    'note': 'auto-approve' if auto else 'new device',
                 }
                 devices[did] = d
             else:
@@ -483,6 +541,9 @@ class Handler(BaseHTTPRequestHandler):
                 d['last_seen'] = now_iso()
                 if not d.get('token'):
                     d['token'] = secrets.token_urlsafe(24)
+                if auto and d.get('status') == 'pending':
+                    set_status(d, 'approved', 'auto-approve')
+                    auto_approved_existing = True
             save_state()
             payload = {'ok': True, 'status': d['status'], 'token': d['token'],
                        'message': d.get('note', ''), 'device_id': did}
@@ -492,14 +553,23 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json(200, payload)
         if new:
             add_event(f'register {did}')
-            notify_admin_async(
-                f'🆕 Thiết bị mới đăng ký\n'
-                f'Mã máy: {did}\nTên thiết bị: {name}\nHệ điều hành: {ios}\nModel: {model}\nBuild: {build}\n'
-                f'Trạng thái: {status}\n\nBấm nút bên dưới để Duyệt hoặc Chặn.',
-                admin_keyboard(did))
+            if status == 'approved':
+                notify_admin_async(
+                    f'⚡🆕 Thiết bị mới đã được TỰ ĐỘNG DUYỆT\n'
+                    f'Mã máy: {did}\nTên thiết bị: {name}\nHệ điều hành: {ios}\nModel: {model}\nBuild: {build}\n'
+                    f'Trạng thái: approved (auto)\n\nNếu không muốn máy này dùng, bấm ⛔ Block.',
+                    admin_keyboard(did, include_unlock=False))
+            else:
+                notify_admin_async(
+                    f'🆕 Thiết bị mới đăng ký\n'
+                    f'Mã máy: {did}\nTên thiết bị: {name}\nHệ điều hành: {ios}\nModel: {model}\nBuild: {build}\n'
+                    f'Trạng thái: {status}\n\nBấm nút bên dưới để Duyệt hoặc Chặn.',
+                    admin_keyboard(did))
         elif status == 'pending':
             notify_admin_async(f'🔔 Máy đang chờ duyệt: {did} | {name} | {ios}\nBấm nút bên dưới để Duyệt hoặc Chặn.',
                                admin_keyboard(did))
+        elif auto_approved_existing:
+            add_event(f'auto-approve pending {did}')
 
     def api_status(self, p: dict) -> None:
         did = str(p.get('device_id') or '').strip().upper()
@@ -545,6 +615,12 @@ def main() -> None:
     load_state()
     print(f'[server] MEO Bot Edition API on http://{HOST}:{PORT}', flush=True)
     print(f'[server] admin=@{ADMIN_USERNAME} data={DATA_DIR}', flush=True)
+    print(f'[server] auto_approve={"ON" if STATE.get("auto_approve") else "OFF"}', flush=True)
+    if STATE.get('auto_approve'):
+        n = auto_approve_pending('auto-approve')
+        if n:
+            save_state()
+            print(f'[server] auto-approved {n} pending device(s)', flush=True)
     threading.Thread(target=telegram_poll_loop, daemon=True).start()
     httpd = ThreadingHTTPServer((HOST, PORT), Handler)
     try:
