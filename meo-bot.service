@@ -1,0 +1,14 @@
+[Unit]
+Description=MEO V8.5 Bot Edition licensing server
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/meo-bot-server
+EnvironmentFile=/opt/meo-bot-server/.env
+ExecStart=/usr/bin/python3 /opt/meo-bot-server/server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
