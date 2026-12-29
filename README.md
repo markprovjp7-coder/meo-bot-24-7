@@ -59,11 +59,18 @@ docker run -d --restart=always --env-file .env -p 8787:8787 meo-bot
 
 Đặt Caddy/Nginx HTTPS phía trước (bắt buộc cho iOS/ATS) rồi trỏ IPA vào domain.
 
-### Vì sao không chạy trực tiếp bằng GitHub Actions?
+### Cách 3 — GitHub Actions + Cloudflare quick tunnel (đã cấu hình sẵn)
 
-GitHub Actions chỉ chạy outbound, không mở cổng HTTPS công khai cho điện thoại
-gọi vào `/api/register` và `/api/status`. Vì vậy code ở đây dùng GitHub để lưu
-mã + keepalive, còn tiến trình HTTP chạy trên Render/VPS.
+Workflow `.github/workflows/meo-bot-24-7.yml` chạy server trên runner GitHub,
+mở một Cloudflare quick tunnel HTTPS tạm, ghi URL vào `api-url.txt` và định kỳ
+commit state đã mã hóa vào `data/state.enc`. IPA BOT EDITION đọc URL mới nhất
+từ `api-url.txt` mỗi lần mở cổng.
+
+Repo cần 2 **Actions Secrets**: `BOT_TOKEN`, `STATE_KEY`.
+Lịch chạy 30 phút/lần, mỗi lượt tối đa 5 giờ 30 phút và có một lượt chờ kế tiếp
+(`concurrency` không hủy lượt đang chạy). Tunnel là loại tạm, có thể đổi URL
+giữa các lượt; IPA tự tìm URL mới nên không cần build lại. Đây là phương án
+tiết kiệm, không cam kết SLA như VPS/Render.
 
 ## API
 
