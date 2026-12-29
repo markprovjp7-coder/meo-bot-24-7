@@ -1,0 +1,17 @@
+name: Keep MEO bot API awake
+
+# GitHub Actions cannot expose a public HTTP port itself. This job only pings
+# the deployed Render/VPS URL so Render's free service does not sleep.
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    if: ${{ vars.MEO_API_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping health endpoint
+        run: curl -fsS --max-time 20 "${{ vars.MEO_API_URL }}/api/health"
