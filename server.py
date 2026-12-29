@@ -172,6 +172,7 @@ def admin_keyboard(device_id: str | None = None, include_unlock: bool = True) ->
         if include_unlock:
             row.append({'text': '🔓 Unlock', 'callback_data': 'meo:unlock:' + device_id})
         row.append({'text': '⛔ Block', 'callback_data': 'meo:block:' + device_id})
+        row.append({'text': '📋 Copy ID', 'copy_text': {'text': device_id}})
     if row:
         rows.append(row)
     rows.append([{'text': '⚡ Tự động duyệt: ' + ('BẬT' if STATE.get('auto_approve') else 'TẮT'),
@@ -223,8 +224,8 @@ def find_device(arg: str):
 
 HELP_TEXT = """MEO V8.5 • BOT EDITION — hướng dẫn admin
 
-/pending — danh sách máy chờ duyệt
-/devices — toàn bộ thiết bị
+/pending [trang] — máy chờ duyệt, có số thứ tự và nút Copy ID
+/devices [trang|approved|pending|banned] — danh sách máy, có nút Copy ID
 /status <mã máy> — trạng thái một máy
 /unlock <mã máy> — cho phép dùng menu
 /delete <mã máy> — khóa máy, gỡ patch khỏi phiên chơi
@@ -244,6 +245,71 @@ def format_device(d: dict) -> str:
     )
 
 
+PAGE_SIZE = 8
+STATUS_LABEL = {'approved': '✅ ĐÃ DUYỆT', 'pending': '⏳ CHỜ DUYỆT', 'banned': '⛔ ĐÃ CHẶN'}
+
+
+def _short_time(value: str) -> str:
+    try:
+        dt = datetime.fromisoformat(str(value))
+        return dt.astimezone().strftime('%d/%m %H:%M')
+    except Exception:
+        return str(value or '?')[:16]
+
+
+def render_device_list(view: str = 'all', page: int = 1) -> tuple[str, dict]:
+    """Numbered device list with one-tap Telegram copy buttons."""
+    view = view if view in ('all', 'approved', 'pending', 'banned') else 'all'
+    all_devices = list(STATE['devices'].values())
+    if view == 'all':
+        devices = all_devices
+    else:
+        devices = [d for d in all_devices if d.get('status') == view]
+    devices.sort(key=lambda d: str(d.get('created_at') or ''))
+    total = len(devices)
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    try:
+        page = int(page)
+    except Exception:
+        page = 1
+    page = max(1, min(page, pages))
+    start = (page - 1) * PAGE_SIZE
+    chunk = devices[start:start + PAGE_SIZE]
+    counts = {s: sum(1 for d in all_devices if d.get('status') == s) for s in ('approved', 'pending', 'banned')}
+    title = {'all': 'DANH SÁCH THIẾT BỊ', 'pending': 'THIẾT BỊ CHỜ DUYỆT',
+             'approved': 'THIẾT BỊ ĐÃ DUYỆT', 'banned': 'THIẾT BỊ ĐÃ CHẶN'}[view]
+    lines = [
+        f'📱 {title} — Trang {page}/{pages}',
+        f'Tổng: {len(all_devices)}  |  ✅ {counts["approved"]}  |  ⏳ {counts["pending"]}  |  ⛔ {counts["banned"]}',
+        f'⚡ Tự động duyệt: {"BẬT" if STATE.get("auto_approve") else "TẮT"}',
+        '━━━━━━━━━━━━━━━━━━',
+    ]
+    if not chunk:
+        lines.append('(Không có thiết bị trong mục này.)')
+    for idx, d in enumerate(chunk, start=start + 1):
+        st = d.get('status', 'pending')
+        lines.append(f'{idx}. {STATUS_LABEL.get(st, st)} — {d.get("device_name", "?")}')
+        lines.append(f'   🆔 {d.get("device_id")}')
+        lines.append(f'   📱 {d.get("model", "?")} | {d.get("ios", "?")}')
+        tail = f'   🕒 {_short_time(d.get("created_at"))}'
+        if d.get('flagged'):
+            tail += ' | 🚨 flagged'
+        lines.append(tail)
+    rows = []
+    for idx, d in enumerate(chunk, start=start + 1):
+        rows.append([{'text': f'📋 Copy ID #{idx}', 'copy_text': {'text': str(d.get('device_id'))}}])
+    nav = []
+    if page > 1:
+        nav.append({'text': '⬅️ Trang trước', 'callback_data': f'meo:page:{view}:{page - 1}'})
+    if page < pages:
+        nav.append({'text': 'Trang sau ➡️', 'callback_data': f'meo:page:{view}:{page + 1}'})
+    if nav:
+        rows.append(nav)
+    rows.append([{'text': '⚡ Tự động duyệt: ' + ('BẬT' if STATE.get('auto_approve') else 'TẮT'),
+                  'callback_data': 'meo:auto:toggle'}])
+    return '\n'.join(lines), {'inline_keyboard': rows}
+
+
 def set_status(d: dict, status: str, note: str = '') -> None:
     d['status'] = status
     d['status_changed_at'] = now_iso()
@@ -259,7 +325,7 @@ def auto_approve_pending(actor: str = 'auto-approve') -> int:
     return n
 
 
-def handle_admin_command(text: str) -> str:
+def handle_admin_command(text: str) -> str | dict:
     parts = text.strip().split(None, 1)
     cmd = parts[0].split('@', 1)[0].lower().lstrip('/')
     arg = parts[1].strip() if len(parts) > 1 else ''
@@ -282,11 +348,15 @@ def handle_admin_command(text: str) -> str:
         save_state()
         return f'Đã duyệt {n} thiết bị đang chờ.'
     if cmd == 'pending':
-        ds = sorted([d for d in STATE['devices'].values() if d.get('status') == 'pending'], key=lambda x: x.get('created_at', ''))
-        return '⚡ Tự động duyệt: ' + ('BẬT' if STATE.get('auto_approve') else 'TẮT') + '\nMáy chờ duyệt:\n' + ('\n'.join(format_device(d) for d in ds[:80]) if ds else '(none)')
+        page = int(arg) if arg.isdigit() else 1
+        text, markup = render_device_list('pending', page)
+        return {'text': text, 'reply_markup': markup}
     if cmd == 'devices':
-        ds = sorted(STATE['devices'].values(), key=lambda x: x.get('created_at', ''))
-        return 'Thiết bị:\n' + ('\n'.join(format_device(d) for d in ds[:80]) if ds else '(none)')
+        tokens = arg.lower().split()
+        view = next((t for t in tokens if t in ('all', 'approved', 'pending', 'banned')), 'all')
+        page = next((int(t) for t in tokens if t.isdigit()), 1)
+        text, markup = render_device_list(view, page)
+        return {'text': text, 'reply_markup': markup}
     if cmd == 'status':
         d, err = find_device(arg)
         return err or (format_device(d) + '\nGhi chú: ' + str(d.get('note') or '-') + '\nCờ crack: ' + str(bool(d.get('flagged'))))
@@ -312,6 +382,18 @@ def handle_admin_command(text: str) -> str:
         save_state()
         return 'ĐÃ ĐƯA VỀ CHỜ DUYỆT ' + format_device(d)
     return 'Lệnh không hợp lệ. Gõ /help.'
+
+
+def send_command_reply(chat_id: int, reply: str | dict) -> None:
+    fields = {'chat_id': chat_id, 'disable_web_page_preview': 'true'}
+    if isinstance(reply, dict):
+        fields['text'] = str(reply.get('text') or '')[:4000]
+        markup = reply.get('reply_markup')
+        if markup is not None:
+            fields['reply_markup'] = json.dumps(markup, ensure_ascii=False)
+    else:
+        fields['text'] = str(reply)[:4000]
+    telegram_call('sendMessage', fields)
 
 
 def handle_callback_query(cb: dict) -> None:
@@ -346,6 +428,24 @@ def handle_callback_query(cb: dict) -> None:
             })
         return
     parts = data.split(':')
+    if len(parts) == 4 and parts[0] == 'meo' and parts[1] == 'page':
+        view = parts[2] if parts[2] in ('all', 'approved', 'pending', 'banned') else 'all'
+        try:
+            page = int(parts[3])
+        except ValueError:
+            page = 1
+        text, markup = render_device_list(view, page)
+        msgobj = cb.get('message') or {}
+        chat_id = (msgobj.get('chat') or {}).get('id')
+        message_id = msgobj.get('message_id')
+        telegram_call('answerCallbackQuery', {'callback_query_id': cbid, 'text': f'Trang {page}'})
+        if chat_id is not None and message_id is not None:
+            telegram_call('editMessageText', {
+                'chat_id': chat_id, 'message_id': message_id,
+                'text': text[:4000], 'disable_web_page_preview': 'true',
+                'reply_markup': json.dumps(markup, ensure_ascii=False),
+            })
+        return
     if len(parts) != 3 or parts[0] != 'meo' or parts[1] not in ('unlock', 'block') or not parts[2].startswith('MEO-'):
         telegram_call('answerCallbackQuery', {'callback_query_id': cbid, 'text': 'Nút không hợp lệ.', 'show_alert': 'true'})
         return
@@ -411,14 +511,15 @@ def handle_telegram_update(update: dict) -> None:
             telegram_call('sendMessage', {'chat_id': chat.get('id'), 'text': 'Bạn không phải quản trị viên.'})
             return
         reply = handle_admin_command(text)
-        print('[reply]', reply.splitlines()[0], flush=True)
-        telegram_call('sendMessage', {'chat_id': chat.get('id'), 'text': reply[:4000], 'disable_web_page_preview': 'true'})
+        first_line = reply.get('text', '') if isinstance(reply, dict) else reply
+        print('[reply]', first_line.splitlines()[0] if first_line else '', flush=True)
+        send_command_reply(chat.get('id'), reply)
     elif is_admin and chat.get('id') == admin_chat_id:
         # Optional terse command style without slash, e.g. "unlock MEO-..."
         lower = text.lower()
         if lower.startswith(('unlock ', 'delete ', 'ban ', 'restore ', 'status ')):
             reply = handle_admin_command('/' + text)
-            telegram_call('sendMessage', {'chat_id': chat.get('id'), 'text': reply[:4000], 'disable_web_page_preview': 'true'})
+            send_command_reply(chat.get('id'), reply)
 
 
 def telegram_poll_loop() -> None:
